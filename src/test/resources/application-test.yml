@@ -1,0 +1,14 @@
+app:
+  jwt:
+    secret: secreto-de-tests-con-mas-de-32-caracteres
+  admin:
+    email: admin@test.uy
+    password: admin-test-123
+  reservas:
+    ventana-cancelacion: 2h
+    granularidad: 15m
+
+logging:
+  level:
+    root: WARN
+    io.github.redsik15.turnos: WARN
