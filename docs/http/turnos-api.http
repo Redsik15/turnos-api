@@ -1,0 +1,185 @@
+### Requests de ejemplo para turnos-api
+### Funcionan con el cliente HTTP de IntelliJ IDEA y con la extensión "REST Client" de VS Code.
+### Requieren la app levantada con el perfil "demo" (docker compose up).
+### Cambiá @fecha por un martes futuro.
+
+@base = http://localhost:8080/api/v1
+@fecha = 2027-03-02
+
+### ─────────────── Autenticación ───────────────
+
+# @name loginCliente
+POST {{base}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "cliente@turnos.local",
+  "password": "cliente123"
+}
+
+###
+@tokenCliente = {{loginCliente.response.body.accessToken}}
+
+# @name loginProfesional
+POST {{base}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "nico@turnos.local",
+  "password": "profesional123"
+}
+
+###
+@tokenProfesional = {{loginProfesional.response.body.accessToken}}
+
+# @name loginAdmin
+POST {{base}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@turnos.local",
+  "password": "admin12345"
+}
+
+###
+@tokenAdmin = {{loginAdmin.response.body.accessToken}}
+
+### Registrarse como cliente nuevo
+POST {{base}}/auth/register
+Content-Type: application/json
+
+{
+  "nombre": "Martina Pérez",
+  "email": "martina@example.com",
+  "password": "unaClaveSegura1"
+}
+
+### Usuario actual
+GET {{base}}/auth/me
+Authorization: Bearer {{tokenCliente}}
+
+### ─────────────── Catálogo (público) ───────────────
+
+### Servicios activos
+GET {{base}}/servicios
+
+### Profesionales (opcional: filtrar por servicio)
+GET {{base}}/profesionales?servicioId=2
+
+### Horarios de atención de un profesional
+GET {{base}}/profesionales/1/horarios
+
+### Horarios libres para "Corte + barba" (id 2) con Nico (id 1)
+GET {{base}}/profesionales/1/disponibilidad?fecha={{fecha}}&servicioId=2
+
+### ─────────────── Turnos (cliente) ───────────────
+
+# @name reserva
+POST {{base}}/turnos
+Authorization: Bearer {{tokenCliente}}
+Content-Type: application/json
+
+{
+  "profesionalId": 1,
+  "servicioId": 2,
+  "inicio": "{{fecha}}T15:00:00",
+  "notas": "Degradé bajo, por favor"
+}
+
+###
+@turnoId = {{reserva.response.body.id}}
+
+### Mismo horario otra vez → 409 Conflict
+POST {{base}}/turnos
+Authorization: Bearer {{tokenCliente}}
+Content-Type: application/json
+
+{
+  "profesionalId": 1,
+  "servicioId": 2,
+  "inicio": "{{fecha}}T15:00:00"
+}
+
+### Mis turnos (paginado)
+GET {{base}}/turnos/mios?page=0&size=10
+Authorization: Bearer {{tokenCliente}}
+
+### Cancelar (hasta 2 h antes)
+PATCH {{base}}/turnos/{{turnoId}}/cancelar
+Authorization: Bearer {{tokenCliente}}
+
+### ─────────────── Profesional ───────────────
+
+### Mi agenda
+GET {{base}}/profesionales/me/agenda?desde={{fecha}}&hasta={{fecha}}
+Authorization: Bearer {{tokenProfesional}}
+
+### Marcar asistencia (solo turnos ya iniciados)
+PATCH {{base}}/turnos/{{turnoId}}/estado
+Authorization: Bearer {{tokenProfesional}}
+Content-Type: application/json
+
+{
+  "estado": "COMPLETADO"
+}
+
+### Reemplazar horarios (varios bloques por día)
+PUT {{base}}/profesionales/1/horarios
+Authorization: Bearer {{tokenProfesional}}
+Content-Type: application/json
+
+{
+  "horarios": [
+    { "diaSemana": "LUNES",   "horaInicio": "09:00", "horaFin": "13:00" },
+    { "diaSemana": "LUNES",   "horaInicio": "14:00", "horaFin": "19:00" },
+    { "diaSemana": "MARTES",  "horaInicio": "09:00", "horaFin": "13:00" },
+    { "diaSemana": "MARTES",  "horaInicio": "14:00", "horaFin": "19:00" },
+    { "diaSemana": "SABADO",  "horaInicio": "09:00", "horaFin": "14:00" }
+  ]
+}
+
+### Bloquear agenda (vacaciones)
+POST {{base}}/profesionales/1/bloqueos
+Authorization: Bearer {{tokenProfesional}}
+Content-Type: application/json
+
+{
+  "desde": "2027-01-02T00:00:00",
+  "hasta": "2027-01-10T00:00:00",
+  "motivo": "Vacaciones"
+}
+
+### ─────────────── Administración ───────────────
+
+### Crear servicio
+POST {{base}}/servicios
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "nombre": "Afeitado clásico",
+  "descripcion": "Con navaja y toalla caliente",
+  "duracionMinutos": 30,
+  "precio": 500.00
+}
+
+### Alta de profesional (crea también su usuario)
+POST {{base}}/profesionales
+Authorization: Bearer {{tokenAdmin}}
+Content-Type: application/json
+
+{
+  "nombre": "Juan Pereira",
+  "email": "juan@turnos.local",
+  "password": "profesional123",
+  "bio": "Barbero clásico",
+  "servicioIds": [1, 3]
+}
+
+### Buscar turnos con filtros y paginación
+GET {{base}}/turnos?estado=RESERVADO&profesionalId=1&desde={{fecha}}&page=0&size=20&sort=inicio,asc
+Authorization: Bearer {{tokenAdmin}}
+
+### Estadísticas
+GET {{base}}/admin/estadisticas
+Authorization: Bearer {{tokenAdmin}}
