@@ -1,0 +1,4 @@
+# Perfil "demo": carga servicios, profesionales, horarios, un cliente y algunos turnos de ejemplo.
+logging:
+  level:
+    io.github.redsik15.turnos.demo: INFO

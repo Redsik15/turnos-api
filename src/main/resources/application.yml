@@ -1,0 +1,88 @@
+spring:
+  application:
+    name: turnos-api
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/turnos}
+    username: ${DB_USERNAME:turnos}
+    password: ${DB_PASSWORD:turnos}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+  web:
+    # Mensajes de validación en español, independientemente del Accept-Language del cliente.
+    locale: es
+    locale-resolver: fixed
+  messages:
+    basename: messages
+    fallback-to-system-locale: false
+  data:
+    web:
+      pageable:
+        max-page-size: 100
+
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+
+app:
+  zona-horaria: America/Montevideo
+  reservas:
+    # Hasta cuánto antes del inicio un cliente puede cancelar su turno.
+    ventana-cancelacion: ${RESERVAS_VENTANA_CANCELACION:2h}
+    # Cada cuánto se ofrece un horario de inicio en la disponibilidad.
+    granularidad: ${RESERVAS_GRANULARIDAD:15m}
+  jwt:
+    # HS256 requiere al menos 32 bytes. En producción SIEMPRE se define por variable de entorno.
+    secret: ${JWT_SECRET:dev-secret-cambiame-por-uno-largo-de-32+-bytes}
+    issuer: turnos-api
+    expiracion: ${JWT_EXPIRACION:8h}
+  admin:
+    email: ${ADMIN_EMAIL:admin@turnos.local}
+    password: ${ADMIN_PASSWORD:admin12345}
+    nombre: Administración
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  info:
+    env:
+      enabled: true
+    java:
+      enabled: true
+    os:
+      enabled: true
+
+info:
+  app:
+    descripcion: API REST de reserva de turnos para barberías y peluquerías
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+    persist-authorization: true
+  api-docs:
+    path: /v3/api-docs
+
+logging:
+  level:
+    io.github.redsik15.turnos: INFO
