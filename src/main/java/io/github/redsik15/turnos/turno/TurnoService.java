@@ -8,6 +8,9 @@ import io.github.redsik15.turnos.common.error.ConflictoException;
 import io.github.redsik15.turnos.common.error.OperacionNoPermitidaException;
 import io.github.redsik15.turnos.common.error.RecursoNoEncontradoException;
 import io.github.redsik15.turnos.common.error.ReglaNegocioException;
+import io.github.redsik15.turnos.common.metricas.MetricasTurnos;
+import io.github.redsik15.turnos.common.metricas.MetricasTurnos.CanceladoPor;
+import io.github.redsik15.turnos.common.metricas.MetricasTurnos.MotivoRechazo;
 import io.github.redsik15.turnos.common.web.PaginaResponse;
 import io.github.redsik15.turnos.disponibilidad.DisponibilidadService;
 import io.github.redsik15.turnos.disponibilidad.Intervalo;
@@ -25,6 +28,7 @@ import java.time.ZoneId;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -43,19 +47,21 @@ public class TurnoService {
     private final ServicioService servicioService;
     private final DisponibilidadService disponibilidadService;
     private final TurnoMapper mapper;
+    private final MetricasTurnos metricas;
     private final Clock clock;
     private final ZoneId zona;
     private final Duration ventanaCancelacion;
 
     public TurnoService(TurnoRepository turnos, UsuarioRepository usuarios, ProfesionalService profesionalService,
             ServicioService servicioService, DisponibilidadService disponibilidadService, TurnoMapper mapper,
-            Clock clock, AppProperties properties) {
+            MetricasTurnos metricas, Clock clock, AppProperties properties) {
         this.turnos = turnos;
         this.usuarios = usuarios;
         this.profesionalService = profesionalService;
         this.servicioService = servicioService;
         this.disponibilidadService = disponibilidadService;
         this.mapper = mapper;
+        this.metricas = metricas;
         this.clock = clock;
         this.zona = properties.zonaHoraria();
         this.ventanaCancelacion = properties.reservas().ventanaCancelacion();
@@ -76,10 +82,18 @@ public class TurnoService {
         Instant fin = intervalo.fin().atZone(zona).toInstant();
 
         if (turnos.clienteTieneTurnoSuperpuesto(actor.id(), inicio, fin)) {
+            metricas.reservaRechazada(MotivoRechazo.CLIENTE_SUPERPUESTO);
             throw new ConflictoException("Ya tenés otro turno que se superpone con ese horario");
         }
         // saveAndFlush: si la base rechaza el turno por el EXCLUDE constraint, queremos enterarnos acá.
-        Turno turno = turnos.saveAndFlush(new Turno(cliente, profesional, servicio, inicio, fin, request.notas()));
+        Turno turno;
+        try {
+            turno = turnos.saveAndFlush(new Turno(cliente, profesional, servicio, inicio, fin, request.notas()));
+        } catch (DataIntegrityViolationException e) {
+            metricas.reservaRechazada(MotivoRechazo.CONCURRENCIA);
+            throw e; // GlobalExceptionHandler la traduce a 409
+        }
+        metricas.turnoReservado();
         log.info("Turno {} reservado: profesional={} servicio={} inicio={}", turno.getId(), profesional.getId(),
                 servicio.getId(), intervalo.inicio());
         return mapper.aResponse(turno);
@@ -114,6 +128,9 @@ public class TurnoService {
             throw new OperacionNoPermitidaException("No podés cancelar un turno ajeno");
         }
         turno.cancelar(clock.instant(), ventanaCancelacion, esStaff);
+        metricas.turnoCancelado(actor.esAdmin() ? CanceladoPor.ADMIN
+                : turno.esDelProfesional(actor.id()) ? CanceladoPor.PROFESIONAL
+                : CanceladoPor.CLIENTE);
         log.info("Turno {} cancelado por usuario {}", id, actor.id());
         return mapper.aResponse(turno);
     }

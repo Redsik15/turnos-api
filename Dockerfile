@@ -30,7 +30,8 @@ EXPOSE 8080
 
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError -Duser.timezone=UTC"
 
+# Si el actuator va en un puerto aparte (MANAGEMENT_PORT), el healthcheck lo sigue.
 HEALTHCHECK --interval=15s --timeout=3s --start-period=40s --retries=5 \
-    CMD wget -qO- http://localhost:8080/actuator/health/readiness > /dev/null || exit 1
+    CMD wget -qO- "http://localhost:${MANAGEMENT_PORT:-${PORT:-8080}}/actuator/health/readiness" > /dev/null || exit 1
 
 ENTRYPOINT ["java", "-jar", "application.jar"]

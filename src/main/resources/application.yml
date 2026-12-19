@@ -54,14 +54,30 @@ app:
     nombre: Administración
 
 management:
+  # Por defecto el actuator comparte puerto con la API. En producción conviene separarlo
+  # (MANAGEMENT_PORT=8081) y no publicar ese puerto fuera de la red interna donde vive Prometheus.
+  server:
+    port: ${MANAGEMENT_PORT:${server.port}}
   endpoints:
     web:
       exposure:
-        include: health, info
+        # Solo lo necesario: probes, info y el scrape de Prometheus. El resto (env, beans, heapdump...) no se expone.
+        include: health, info, prometheus
   endpoint:
     health:
       probes:
         enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      # Buckets de histograma para calcular p95/p99 en Prometheus con histogram_quantile().
+      percentiles-histogram:
+        http.server.requests: true
+      minimum-expected-value:
+        http.server.requests: 5ms
+      maximum-expected-value:
+        http.server.requests: 10s
   info:
     env:
       enabled: true

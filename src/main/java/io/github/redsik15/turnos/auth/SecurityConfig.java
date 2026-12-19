@@ -32,7 +32,17 @@ import org.springframework.security.web.SecurityFilterChain;
 public class SecurityConfig {
 
     private static final String[] RUTAS_PUBLICAS_DOCS = {
-        "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/actuator/health/**", "/actuator/info", "/error"
+        "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/error"
+    };
+
+    /**
+     * Probes y scrape de Prometheus sin JWT: Prometheus y los healthchecks no manejan tokens.
+     * Solo se exponen health, info y prometheus (ver {@code management.endpoints.web.exposure}).
+     * En producción el actuator debería ir en un puerto aparte ({@code MANAGEMENT_PORT}) que no se
+     * publique hacia internet, o detrás de un proxy que restrinja el acceso a la red de monitoreo.
+     */
+    private static final String[] RUTAS_PUBLICAS_ACTUATOR = {
+        "/actuator/health", "/actuator/health/**", "/actuator/info", "/actuator/prometheus"
     };
 
     @Bean
@@ -44,6 +54,7 @@ public class SecurityConfig {
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(RUTAS_PUBLICAS_DOCS).permitAll()
+                        .requestMatchers(HttpMethod.GET, RUTAS_PUBLICAS_ACTUATOR).permitAll()
                         .requestMatchers("/api/v1/profesionales/me", "/api/v1/profesionales/me/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET,

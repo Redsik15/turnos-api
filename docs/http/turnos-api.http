@@ -183,3 +183,11 @@ Authorization: Bearer {{tokenAdmin}}
 ### Estadísticas
 GET {{base}}/admin/estadisticas
 Authorization: Bearer {{tokenAdmin}}
+
+### ─────────────── Observabilidad (público, sin token) ───────────────
+
+### Readiness probe
+GET http://localhost:8080/actuator/health/readiness
+
+### Métricas en formato Prometheus (http_server_requests_*, turnos_*, jvm_*...)
+GET http://localhost:8080/actuator/prometheus

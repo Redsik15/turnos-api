@@ -15,8 +15,9 @@ y reservan, los profesionales gestionan su agenda y el administrador maneja el c
 > Resource Server, HS256), role-based access (client / professional / admin), availability calculation
 > with working hours and time-off, and **double-booking prevention enforced both in the service layer and in
 > the database through a PostgreSQL `EXCLUDE` constraint** (verified by a concurrency test). Errors follow
-> RFC 9457 Problem Details. 110 tests (unit + integration with Testcontainers), ~93 % line coverage,
-> Flyway migrations, OpenAPI/Swagger UI, Docker multi-stage image, Docker Compose and GitHub Actions CI.
+> RFC 9457 Problem Details. 121 tests (unit + integration with Testcontainers), ~94 % line coverage,
+> Flyway migrations, OpenAPI/Swagger UI, Prometheus metrics (Micrometer, HTTP latency histograms and business
+> counters), Docker multi-stage image, Docker Compose and GitHub Actions CI.
 > Domain language is Spanish.
 
 ![Swagger UI](docs/img/swagger.png)
@@ -32,6 +33,7 @@ y reservan, los profesionales gestionan su agenda y el administrador maneja el c
 - [Reglas de negocio](#reglas-de-negocio)
 - [Endpoints](#endpoints)
 - [Cómo levantarlo](#cómo-levantarlo)
+- [Observabilidad](#observabilidad)
 - [Tests](#tests)
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Decisiones técnicas](#decisiones-técnicas)
@@ -47,7 +49,7 @@ y reservan, los profesionales gestionan su agenda y el administrador maneja el c
 - **Panel de administración**: búsqueda de turnos con filtros y paginación, y **estadísticas** (turnos por estado, ingresos estimados por mes y profesional más reservado).
 - **Errores consistentes** en formato [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) con un `codigo` estable y el detalle por campo.
 - **Documentación OpenAPI** con Swagger UI y autenticación Bearer integrada.
-- **Observabilidad**: Actuator (`health` con probes de liveness/readiness, e `info` con datos del build) y logs estructurados en JSON (ECS) en Docker.
+- **Observabilidad**: Actuator (`health` con probes de liveness/readiness, e `info` con datos del build), **métricas para Prometheus** (latencia HTTP con histogramas y métricas de negocio de turnos) y logs estructurados en JSON (ECS) en Docker. Ver [Observabilidad](#observabilidad).
 
 ## Stack
 
@@ -55,6 +57,7 @@ y reservan, los profesionales gestionan su agenda y el administrador maneja el c
 |---|---|
 | Lenguaje | Java 21 (records, switch expressions, text blocks) |
 | Framework | Spring Boot 4.2 (Web MVC, Data JPA, Validation, Security, Actuator) |
+| Observabilidad | Micrometer + registro Prometheus |
 | Seguridad | Spring Security OAuth2 Resource Server: JWT HS256 (Nimbus) y contraseñas con BCrypt |
 | Persistencia | PostgreSQL 16, Hibernate 7, Flyway, `btree_gist` |
 | Documentación | springdoc-openapi 3 (Swagger UI) |
@@ -220,7 +223,7 @@ Todos bajo `/api/v1`. 🔓 público · 👤 cliente · 💈 profesional · 🛡�
 | GET | `/turnos?estado=&profesionalId=&clienteId=&desde=&hasta=&page=&size=&sort=` | 🛡️ | Búsqueda con filtros |
 | GET | `/admin/estadisticas` | 🛡️ | Estadísticas |
 
-Además: `GET /actuator/health`, `GET /actuator/info`, `GET /swagger-ui.html` y `GET /v3/api-docs`.
+Además: `GET /actuator/health`, `GET /actuator/info`, `GET /actuator/prometheus`, `GET /swagger-ui.html` y `GET /v3/api-docs`.
 
 Ejemplo de error:
 
@@ -296,7 +299,51 @@ Requiere Java 21 y un PostgreSQL 16 (por ejemplo, `docker compose up -d postgres
 ```
 
 Variables de entorno soportadas: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `JWT_EXPIRACION`,
-`ADMIN_EMAIL`, `ADMIN_PASSWORD`, `RESERVAS_VENTANA_CANCELACION` (ej. `2h`), `RESERVAS_GRANULARIDAD` (ej. `15m`) y `PORT`.
+`ADMIN_EMAIL`, `ADMIN_PASSWORD`, `RESERVAS_VENTANA_CANCELACION` (ej. `2h`), `RESERVAS_GRANULARIDAD` (ej. `15m`), `PORT`
+y `MANAGEMENT_PORT` (puerto del Actuator; por defecto el mismo que la API).
+
+## Observabilidad
+
+La API expone métricas en formato Prometheus con Micrometer. El stack que las recolecta y grafica
+(Prometheus + Grafana) vive en [**homelab-monitoring**](https://github.com/Redsik15/homelab-monitoring).
+
+| Endpoint | Para qué |
+|---|---|
+| `GET /actuator/health` | Estado general (incluye la base de datos) |
+| `GET /actuator/health/liveness` · `/readiness` | Probes para Docker / Kubernetes |
+| `GET /actuator/info` | Versión y datos del build |
+| `GET /actuator/prometheus` | Scrape de Prometheus |
+
+El resto de los endpoints del Actuator (`env`, `beans`, `metrics`, `heapdump`, `loggers`…) **no se exponen**.
+
+**Métricas** (todas con la etiqueta `application="turnos-api"`):
+
+| Métrica | Tipo | Etiquetas | Qué mide |
+|---|---|---|---|
+| `http_server_requests_seconds_bucket` / `_count` / `_sum` | histograma | `method`, `uri`, `status`, `outcome`, `exception` | Latencia y tráfico HTTP. Con buckets de 5 ms a 10 s para calcular percentiles |
+| `turnos_reservados_total` | counter | — | Turnos reservados con éxito (se cuenta al confirmar la transacción) |
+| `turnos_cancelados_total` | counter | `cancelado_por` = `cliente` · `profesional` · `admin` | Turnos cancelados |
+| `turnos_reserva_rechazada_total` | counter | `motivo` = `en_el_pasado` · `fuera_de_horario` · `bloqueo_agenda` · `profesional_ocupado` · `cliente_superpuesto` · `concurrencia` · `profesional_o_servicio_no_disponible` | Intentos de reserva rechazados |
+| `jvm_*`, `process_*`, `hikaricp_*`, `logback_events_total`… | varios | | JVM, pool de conexiones y logs (automáticas de Spring Boot) |
+
+Algunas consultas PromQL:
+
+```promql
+# p95 de latencia por endpoint (últimos 5 min)
+histogram_quantile(0.95, sum by (le, uri) (rate(http_server_requests_seconds_bucket{application="turnos-api"}[5m])))
+
+# Tasa de errores 5xx
+sum(rate(http_server_requests_seconds_count{application="turnos-api", outcome="SERVER_ERROR"}[5m]))
+
+# Reservas en la última hora y rechazos por motivo
+increase(turnos_reservados_total[1h])
+sum by (motivo) (increase(turnos_reserva_rechazada_total[1h]))
+```
+
+> ⚠️ **Seguridad.** `/actuator/health/**`, `/actuator/info` y `/actuator/prometheus` son públicos (sin JWT) para que
+> Prometheus y los healthchecks puedan consultarlos. En producción conviene separar el Actuator en otro puerto
+> con `MANAGEMENT_PORT=8081` y **no publicar ese puerto** fuera de la red interna donde corre Prometheus
+> (o protegerlo con un proxy). Las métricas no incluyen datos personales, pero sí revelan volumen de uso y rutas.
 
 ## Tests
 
@@ -304,8 +351,8 @@ Variables de entorno soportadas: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SE
 ./mvnw verify        # necesita Docker corriendo (Testcontainers)
 ```
 
-- **110 tests**: unitarios de las reglas puras e integración end-to-end contra un PostgreSQL 16 real en Testcontainers.
-- **Cobertura de líneas: ~93 %** (JaCoCo). El build falla si baja del 80 %. El reporte queda en `target/site/jacoco/index.html` y en CI se publica como artifact.
+- **121 tests**: unitarios de las reglas puras e integración end-to-end contra un PostgreSQL 16 real en Testcontainers.
+- **Cobertura de líneas: ~94 %** (JaCoCo). El build falla si baja del 80 %. El reporte queda en `target/site/jacoco/index.html` y en CI se publica como artifact.
 - Los tests de integración usan un **reloj controlable** (`Clock` inyectado), así que las reglas que dependen de "ahora" (ventana de cancelación, turnos pasados, marcar asistencia) se prueban de forma determinística.
 
 | Suite | Qué cubre |
@@ -315,6 +362,7 @@ Variables de entorno soportadas: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SE
 | `AuthIntegrationTest` | Registro, login, BCrypt, 401 sin token, token vencido, firmado con otra clave o de otro emisor, y endpoints públicos |
 | `CatalogoIntegrationTest` | CRUD de servicios y profesionales, horarios, bloqueos y permisos 401/403 |
 | `TurnoIntegrationTest` | Reserva, disponibilidad, 409 por superposición (profesional y cliente), 422 por reglas, cancelación, agenda, filtros, paginación y estadísticas |
+| `ObservabilidadIntegrationTest` | Probes y `/actuator/prometheus` públicos, histograma HTTP, contadores de negocio (reservas, cancelaciones y rechazos por motivo) y que el resto del Actuator no esté expuesto |
 | `SolapamientoConcurrenteIntegrationTest` | **EXCLUDE constraint** probado con SQL directo, **8 reservas simultáneas del mismo horario → 1 × 201 y 7 × 409**, y el mapeo del error de la base a 409 |
 
 ## Estructura del proyecto
@@ -328,7 +376,7 @@ src/main/java/io/github/redsik15/turnos
 ├── turno/           Turno (con sus reglas de estado), reserva, cancelación, agenda y búsqueda
 ├── estadistica/     Reportes para admin (SQL de agregación)
 ├── demo/            Datos de ejemplo (perfil "demo")
-└── common/          Configuración, manejo global de errores y paginación
+└── common/          Configuración, manejo global de errores, paginación y métricas de negocio
 src/main/resources
 ├── application.yml
 └── db/migration/    Migraciones Flyway
@@ -369,7 +417,8 @@ El soporte OAuth2 Resource Server de Spring Security ya valida firma, vencimient
 - [ ] Refresh tokens y recuperación de contraseña
 - [ ] Deploy (Render, Railway o Fly.io, con PostgreSQL gestionado) y entorno de demo público
 - [ ] Turnos recurrentes y lista de espera
-- [ ] Métricas con Micrometer y Prometheus, y trazas con OpenTelemetry
+- [x] Métricas con Micrometer y Prometheus (dashboards en [homelab-monitoring](https://github.com/Redsik15/homelab-monitoring))
+- [ ] Trazas con OpenTelemetry
 - [ ] Rate limiting en login y registro
 
 ---
